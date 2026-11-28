@@ -84,6 +84,8 @@ label.lbl{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
 .ex-target{font-size:14px;color:var(--muted)}
 .hint{margin:10px 0 0;font-size:14px;padding:8px 12px;border-radius:var(--r-sm);background:var(--sunk)}
 .hint.up{color:var(--up)}
+.progbox{margin:10px 0 0;font-size:14px;padding:10px 12px;border-radius:var(--r-sm);background:var(--sunk)}
+.upc{color:var(--up)}
 .sets{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
 .chip{display:inline-flex;align-items:center;gap:2px;background:var(--lav-soft);border-radius:999px;padding:4px 4px 4px 12px;font-weight:600;font-size:15px}
 .chip b{font:800 15px var(--display)}
@@ -262,10 +264,10 @@ function logErr(where, e){
 window.addEventListener("error", ev => logErr("Скрипт", ev.error || ev.message));
 window.addEventListener("unhandledrejection", ev => logErr("Промис", ev.reason));
 
-const APP_VERSION = "1.6";
+const APP_VERSION = "1.7";
 const saveProgram = () => store.put("program", null, st.program);
 const saveSettings = () => store.put("settings", null, st.settings);
-const saveWorkout = d => { const w = st.workouts[d]; const empty = !w || (!w.entries?.length && !w.dayId && !w.list?.length && !w.aiPlan); if (empty) delete st.workouts[d]; return store.put("workouts", d, empty ? null : w); };
+const saveWorkout = d => { const w = st.workouts[d]; const empty = !w || (!w.entries?.length && !w.dayId && !w.list?.length && !w.aiPlan && !w.listFrom && !Object.keys(w.wplan || {}).length); if (empty) delete st.workouts[d]; return store.put("workouts", d, empty ? null : w); };
 const saveActivity = d => { const a = st.activity[d]; if (a && !a.steps && !a.cardio?.length) delete st.activity[d]; return store.put(); };
 const CARDIO = ["Ходьба", "Бег", "Велосипед", "Эллипс", "Настольный теннис", "Плавание", "Другое"];
 const saveNutrition = d => { const n = st.nutrition[d]; if (n && !n.items?.length) delete st.nutrition[d]; return store.put("nutrition", d, st.nutrition[d] || null); };
@@ -299,27 +301,70 @@ function history(name, beforeDate){
 }
 const topW = sets => { const ws = sets.map(s => s.w).filter(w => w != null); return ws.length ? Math.max(...ws) : null; };
 const e1rm = sets => Math.max(0, ...sets.filter(s => s.w).map(s => s.w * (1 + (s.r || 0) / 30)));
-function suggest(name, beforeDate){
+/* Прогрессия весов: прошлый вес по тому же дню программы, решение «оставить / поднять».
+   Поднимать советуем, только когда две тренировки подряд на этом весе все подходы сделаны
+   на верхней границе повторов, чтобы вес не рос каждую неделю. */
+const sessDay = date => planForDate(date)?.id || "";
+function histFor(name, beforeDate, dayId){
   const h = history(name, beforeDate);
+  if (!dayId) return h;
+  const same = h.filter(x => sessDay(x.date) === dayId);
+  return same.length ? same : h;
+}
+const stepFor = w => w >= 30 ? 2.5 : 1;
+function progression(name, beforeDate, opts = {}){
+  const h = histFor(name, beforeDate, opts.dayId);
   if (!h.length) return null;
   const pe = programEx(name);
-  const tr = targetReps(pe?.reps), ts = Number(pe?.sets) || null;
+  const tr = targetReps(opts.reps ?? pe?.reps), ts = Number(opts.sets ?? pe?.sets) || null;
   const last = h[h.length - 1], w = topW(last.sets);
-  if (w == null) return null;
-  const atTop = last.sets.filter(s => s.w === w);
-  const inc = w >= 30 ? 2.5 : 1;
-  if (tr && atTop.length >= (ts || 1) && atTop.every(s => (s.r || 0) >= tr))
-    return { action: "up", weight: w + inc, text: `В прошлый раз все подходы с ${fmt(w)} кг на ${tr}+ повторов. Пробуй ${fmt(w + inc)} кг.` };
-  if (tr) {
-    const prev = h[h.length - 2];
-    if (prev && topW(prev.sets) === w) {
-      const best = s => Math.min(...s.filter(x => x.w === w).map(x => x.r || 0));
-      if (best(last.sets) <= best(prev.sets) && h.length >= 3 && topW(h[h.length - 3].sets) === w)
-        return { action: "hold", weight: w, text: `Три тренировки на ${fmt(w)} кг без прироста повторов. Стоит обсудить с тренером разгрузку или смену схемы.` };
-    }
-    return { action: "hold", weight: w, text: `Оставь ${fmt(w)} кг и добери до ${tr} повторов во всех подходах.` };
+  if (w == null) return { action: "hold", weight: null, w: null, last, streak: 0, hits: 0, tr, text: "В прошлый раз без веса." };
+  const hit = x => { const top = x.sets.filter(t => t.w === w); return !!tr && top.length >= (ts || 1) && top.every(t => (t.r || 0) >= tr); };
+  let streak = 0; for (let i = h.length - 1; i >= 0 && topW(h[i].sets) === w; i--) streak++;
+  let hits = 0; for (let i = h.length - 1; i >= 0 && topW(h[i].sets) === w && hit(h[i]); i--) hits++;
+  const minR = x => Math.min(...x.sets.filter(t => t.w === w).map(t => t.r || 0));
+  const up = Math.round((w + stepFor(w)) * 10) / 10;
+  let action = "hold", text;
+  if (!tr) text = "Повторы в плане не заданы, решайте по ощущениям.";
+  else if (hits >= 2){ action = "up"; text = `${hits} тренировки подряд все подходы на ${tr}+ повторов. Можно поднимать.`; }
+  else if (hits === 1) text = `В прошлый раз все подходы на ${tr}+. Закрепите этот вес ещё раз, потом поднимайте.`;
+  else if (streak >= 3 && minR(last) <= minR(h[h.length - 2])) text = `${streak} тренировки на ${fmt(w)} кг без прироста повторов. Можно чуть снизить вес и добрать повторы или поменять схему.`;
+  else text = `Пока не все подходы на ${tr} повторов. Оставляем вес и добираем повторы.`;
+  return { action, weight: action === "up" ? up : w, w, up, last, streak, hits, tr, text };
+}
+const suggest = (name, beforeDate, opts) => progression(name, beforeDate, opts);
+
+/* Память правок: если в прошлый раз этот день программы делали не по базе, спрашиваем. */
+function lastSessionOf(d, plan){
+  if (!plan) return null;
+  const dates = Object.keys(st.workouts).filter(x => x < d && planForDate(x)?.id === plan.id).sort();
+  for (let i = dates.length - 1; i >= 0; i--){
+    const w = st.workouts[dates[i]];
+    if (w.list || (w.entries || []).some(e => e.sets?.length)) return { date: dates[i], w };
   }
-  return { action: "hold", weight: w, text: `Последний рабочий вес ${fmt(w)} кг.` };
+  return null;
+}
+const exLabel = e => `${e.sets || "?"}×${e.reps || "?"}`;
+function listDiff(list, base){
+  const out = [];
+  list.forEach(e => {
+    const b = base.find(x => key(x.name) === key(e.name));
+    if (!b){ out.push(`добавили: ${e.name} ${exLabel(e)}`); return; }
+    const ch = [];
+    if ((Number(e.sets) || 0) !== (Number(b.sets) || 0) || String(e.reps || "") !== String(b.reps || "")) ch.push(`${exLabel(b)} → ${exLabel(e)}`);
+    if ((e.note || "") !== (b.note || "")) ch.push(e.note ? `пометка «${e.note}»` : "без пометки");
+    if (ch.length) out.push(`${e.name}: ${ch.join(", ")}`);
+  });
+  base.forEach(b => { if (!list.find(e => key(e.name) === key(b.name))) out.push(`убрали: ${b.name}`); });
+  if (!out.length) out.push("поменяли порядок упражнений");
+  return out;
+}
+function pendingListChoice(d){
+  const w = st.workouts[d], plan = planForDate(d);
+  if (!plan || w?.list || w?.listFrom) return null;
+  const s = lastSessionOf(d, plan);
+  if (!s || !s.w.list || !listDiffers(s.w, plan)) return null;
+  return { date: s.date, plan, list: s.w.list, diff: listDiff(s.w.list, plan.exercises) };
 }
 
 /* ---------- AI ---------- */
@@ -566,8 +611,8 @@ async function getProgramRecs(){
   }).filter(Boolean).slice(0, 40).join("\n");
   st.busy.recs = true; render();
   try{
-    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка (39 лет) тренируется 3 раза в неделю по программе своего тренера, ещё играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
-Ей выдали новую программу. Для КАЖДОГО упражнения программы:
+    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка (39 лет) тренируется 3 раза в неделю по своей программе (раньше её вёл тренер, теперь корректирует сама), ещё играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
+У неё новая программа. Для КАЖДОГО упражнения программы:
 1) порекомендуй подходы, повторы и рабочий вес в кг на первую неделю. Опирайся на историю последних недель: если было это или похожее упражнение, считай от достигнутого рабочего веса и пересчитай под новое число повторов (больше повторов — меньше вес). Если истории нет, weight = null и в why напиши, как подобрать вес самой (последние 2 повтора даются тяжело, техника не ломается). Повторы и подходы по умолчанию оставляй как у тренера.
 2) оцени риск с учётом травм и ограничений: "ok", "caution" (можно, но с оговорками, напиши какими) или "avoid" (лучше заменить). При "caution" и "avoid" предложи 1–3 замены, которые нагружают те же мышцы безопаснее. При "ok" alternatives = [].
 Не выдумывай данных, пиши коротко и по-русски, без медицинских диагнозов.
@@ -617,7 +662,7 @@ async function getReview(){
   const recent = Object.keys(st.workouts).sort().filter(d => d < st.date && d >= iso(since)).map(d => `${d}: ${(st.workouts[d].entries || []).filter(e => e.sets?.length).map(e => e.name).join(", ")}`).filter(l => !l.endsWith(": ")).join("\n");
   st.busy.review = true; render();
   try{
-    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка тренируется 3 раза в неделю по программе тренера, ещё играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
+    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка тренируется 3 раза в неделю по своей программе (раньше её вёл тренер, теперь корректирует сама), ещё играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
 Разбери сегодняшнюю тренировку (${plan ? "по плану «" + plan.name + "»" : "без плана"}): какие мышцы нагружены основные и вспомогательные, коротко оцени объём и баланс, и дай 2–4 конкретных совета, что добавить или изменить (упражнение, подходы, повторы, вес), учитывая остальную программу недели, чтобы не дублировать и не перегружать одни и те же мышцы. Пиши просто и по-русски, без медицинских советов и без приветствий.
 Верни ТОЛЬКО JSON: {"summary":"2–3 предложения","muscles":[{"name":"Ягодичные","role":"main"},{"name":"Задняя поверхность бедра","role":"secondary"}],"suggestions":["совет 1","совет 2"]}
 
@@ -654,8 +699,8 @@ async function getAdvice(){
   st.busy.advice = true; render();
   try{
     const res = await aiJSON(
-      `Ты опытный тренер по силовым. Цель клиентки: рекомпозиция тела, подтянутый вид; питание и БЖУ ведёт её тренер. Тренировки силовые 3 раза в неделю, плюс настольный теннис.
-По истории подходов (формат вес×повторы) дай рекомендацию по каждому упражнению на следующую тренировку, используя двойную прогрессию: повышать вес, когда все рабочие подходы выполнены на верхней границе повторов; шаг 2,5 кг для базовых, 1–2 кг для изолирующих и гантелей. Если прогресс стоит 3+ тренировки, предложи вариант (меньше вес на больше повторов, разгрузка). Не выдумывай данных.
+      `Ты опытный тренер по силовым. Цель клиентки: рекомпозиция тела, подтянутый вид; программу составляет себе сама. Тренировки силовые 3 раза в неделю, плюс настольный теннис.
+По истории подходов (формат вес×повторы) дай рекомендацию по каждому упражнению на следующую тренировку, используя медленную двойную прогрессию: вес не поднимается каждую неделю, повышать его можно, только когда две тренировки подряд на этом весе все рабочие подходы выполнены на верхней границе повторов; шаг 2,5 кг для базовых, 1–2 кг для изолирующих и гантелей. Если прогресс стоит 3+ тренировки, предложи вариант (меньше вес на больше повторов, разгрузка). Не выдумывай данных.
 Учитывай травмы и ограничения: где нагрузка на проблемную зону, не спеши повышать вес.
 ${"Травмы и ограничения:\n" + healthText()}
 Верни ТОЛЬКО JSON: {"summary":"1–2 предложения об общей картине","advice":[{"exercise":"название","action":"up|hold|down","weight":число или null,"why":"коротко, до 20 слов"}]}
@@ -769,6 +814,21 @@ function viewReview(w){
   </div>`;
 }
 
+function viewProgBox(pg, ch){
+  const sets = pg.last.sets.map(t => `${t.w == null ? "без веса" : fmt(t.w)}×${esc(t.r)}`).join(", ");
+  const head = `<div class="small muted">Прошлый раз, ${human(pg.last.date)}${pg.w != null && pg.streak ? ` · на ${fmt(pg.w)} кг ${pg.streak} трен.` : ""}</div><div style="margin:2px 0 6px">${sets}</div>`;
+  if (pg.w == null) return `<div class="progbox">${head}</div>`;
+  if (ch) return `<div class="progbox">${head}<div class="row between"><span>Сегодня: <b>${fmt(ch.w)} кг</b>, ${ch.act === "up" ? "поднимаем" : "оставляем"}</span><button class="x" data-act="wpick" data-v="" style="font-size:14px;color:var(--accent);font-weight:700">Изменить</button></div></div>`;
+  return `<div class="progbox">${head}<div class="small ${pg.action === "up" ? "upc" : ""}" style="margin-bottom:8px">${esc(pg.text)}</div>
+    <div class="row wrap"><button class="btn sm ${pg.action === "hold" ? "" : "line"}" data-act="wpick" data-v="hold">Оставить ${fmt(pg.w)} кг</button><button class="btn sm ${pg.action === "up" ? "" : "line"}" data-act="wpick" data-v="up">Поднять до ${fmt(pg.up)} кг</button></div></div>`;
+}
+function viewListChoice(pc){
+  return `<div class="card" style="box-shadow:0 0 0 2px var(--accent)"><b>В прошлый раз (${human(pc.date)}) вы меняли «${esc(pc.plan.name)}»</b>
+    <ul class="small" style="margin:8px 0;padding-left:20px">${pc.diff.map(t => `<li style="margin:3px 0">${esc(t)}</li>`).join("")}</ul>
+    <p class="small muted" style="margin:0 0 10px">Как делаем сегодня?</p>
+    <div class="row wrap"><button class="btn sm" data-act="listlast">Как в прошлый раз</button><button class="btn sm line" data-act="listbase">Оставить базу</button></div></div>`;
+}
+
 /* ---------- AI plan for the day ---------- */
 function dayPlanItem(d, name){ return (st.workouts[d]?.aiPlan?.items || []).find(i => key(i.exercise) === key(name)); }
 function viewDayPlan(){
@@ -791,8 +851,8 @@ async function getDayPlan(d, silent){
   const list = todayList(d); if (!list.length) return;
   const exLines = list.map(x => {
     const h = history(x.name, d).slice(-4).map(s => `${s.date}: ${s.sets.map(t => `${t.w ?? "без веса"}×${t.r}`).join(", ")}`).join("; ");
-    const rc = recFor(x.name);
-    return `- ${x.name}: план ${x.sets || "?"}×${x.reps || "?"}${x.note ? " (" + x.note + ")" : ""}. История: ${h || "нет"}${rc ? `. Рекомендация к программе: ${rc.weight ?? "—"} кг, риск ${rc.risk}` : ""}`;
+    const rc = recFor(x.name), chx = st.workouts[d]?.wplan?.[key(x.name)];
+    return `- ${x.name}: план ${x.sets || "?"}×${x.reps || "?"}${x.note ? " (" + x.note + ")" : ""}. История: ${h || "нет"}${rc ? `. Рекомендация к программе: ${rc.weight ?? "—"} кг, риск ${rc.risk}` : ""}${chx ? `. Она уже решила работать сегодня с ${chx.w} кг, используй этот вес` : ""}`;
   }).join("\n");
   const week = [];
   for (let i = 7; i >= 1; i--){
@@ -807,8 +867,8 @@ async function getDayPlan(d, silent){
   }
   st.busy.dayplan = true; render();
   try{
-    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка (39 лет) тренируется по программе своего тренера 3 раза в неделю, играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
-Составь рекомендации на СЕГОДНЯШНЮЮ тренировку (${d}). Для каждого упражнения: подходы, повторы и рабочий вес в кг. Используй двойную прогрессию: если в прошлый раз все подходы сделаны на верхней границе повторов, добавь вес (2,5 кг для базовых, 1–2 кг для гантелей и тренажёров), иначе оставь вес и добирай повторы. Если истории нет, weight = null и в note напиши, как подобрать вес. Учитывай травмы: где нагрузка на проблемную зону, не повышай вес и напиши, на что обратить внимание. Учитывай нагрузку за последнюю неделю (если накануне была тяжёлая тренировка или много кардио, можно чуть легче).
+    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка (39 лет) тренируется 3 раза в неделю по своей программе (раньше её вёл тренер, теперь корректирует сама), играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
+Составь рекомендации на СЕГОДНЯШНЮЮ тренировку (${d}). Для каждого упражнения: подходы, повторы и рабочий вес в кг. Вес не нужно поднимать каждую неделю. Добавляй вес (2,5 кг для базовых, 1–2 кг для гантелей и тренажёров), только если ДВЕ последние тренировки подряд на этом весе все подходы сделаны на верхней границе повторов; иначе оставь вес и добирай повторы. Если истории нет, weight = null и в note напиши, как подобрать вес. Учитывай травмы: где нагрузка на проблемную зону, не повышай вес и напиши, на что обратить внимание. Учитывай нагрузку за последнюю неделю (если накануне была тяжёлая тренировка или много кардио, можно чуть легче).
 В summary 1–3 предложения: общий настрой на тренировку и главное, на что обратить внимание. Пиши коротко и по-русски, без медицинских диагнозов.
 
 Травмы и ограничения:
@@ -834,6 +894,7 @@ function maybeAutoDayPlan(){
   if (st.tab !== "today" || d !== today || autoTried[d] || st.busy.dayplan) return;
   const w = st.workouts[d];
   if (w?.aiPlan || (w?.entries || []).some(e => e.sets?.length) || !todayList(d).length) return;
+  if (pendingListChoice(d)) return;
   const c = conf.get(); if (!c.url || !c.password || !sync.ready) return;
   autoTried[d] = true; setTimeout(() => getDayPlan(d, true), 300);
 }
@@ -853,12 +914,13 @@ function viewToday(){
       <label class="lbl" for="exnote" style="margin-top:8px">Пометка</label><input class="f" id="exnote" value="${esc(x.note || "")}" placeholder="например, узкая постановка">
       <div class="row wrap" style="margin-top:12px"><button class="btn sm" data-act="exsave">Готово</button><button class="btn sm line" data-act="excancel">Отмена</button><button class="btn sm ghost" data-act="exremove" style="color:var(--danger)">Убрать из тренировки</button></div>
     </div>`;
-    const sg = suggest(x.name, st.date);
+    const pg = progression(x.name, st.date, { dayId: plan?.id, reps: x.reps, sets: x.sets });
+    const ch = w?.wplan?.[key(x.name)];
     const es = st.editSet && st.editSet.k === key(x.name) ? st.editSet : null;
     const lastSet = e?.sets?.[e.sets.length - 1];
     const src = es ? e?.sets?.[es.i] : null;
     const dp = dayPlanItem(st.date, x.name);
-    const wVal = src ? src.w : (lastSet?.w ?? dp?.weight ?? sg?.weight ?? x.weight ?? "");
+    const wVal = src ? src.w : (lastSet?.w ?? ch?.w ?? pg?.w ?? dp?.weight ?? x.weight ?? "");
     const rVal = src ? src.r : (lastSet?.r ?? targetReps(x.reps) ?? "");
     const target = x.sets ? `${esc(x.sets)} × ${esc(x.reps)}${x.weight ? `, по плану ${fmt(x.weight)} кг` : ""}${x.note ? `. ${esc(x.note)}` : ""}` : (x.note ? esc(x.note) : "");
     return `<div class="card" data-ex="${esc(x.name)}">
@@ -868,7 +930,7 @@ function viewToday(){
         ${e?.sets?.length ? `<div class="big" aria-label="Подходов">${e.sets.length}<small>${x.sets ? "из " + esc(x.sets) : "подх."}</small></div>` : ""}</div>
       ${dp && !es ? `<p class="hint" style="background:var(--lav-soft)">ИИ на сегодня: ${dp.sets ? esc(dp.sets) + " × " : ""}${esc(dp.reps)}${dp.weight != null ? `, ${fmt(dp.weight)} кг` : ""}${dp.note ? `. ${esc(dp.note)}` : ""}</p>` : ""}
       ${(() => { const rc = recFor(x.name); return rc && rc.risk !== "ok" && !es ? `<p class="hint" style="color:var(--warn)">${rc.risk === "avoid" ? "Лучше заменить" : "Осторожно"}: ${esc(rc.why)}${rc.alternatives?.length ? ` Замены: ${esc(rc.alternatives.join(", "))}.` : ""}</p>` : ""; })()}
-      ${sg && !es && !dp ? `<p class="hint ${sg.action === "up" ? "up" : ""}">${esc(sg.text)}</p>` : ""}
+      ${pg && !es ? viewProgBox(pg, ch) : ""}
       ${e?.sets?.length ? `<div class="sets">${e.sets.map((s, j) => `<span class="chip" ${es && es.i === j ? 'style="box-shadow:0 0 0 2px var(--accent)"' : ""}><button class="x" data-act="editset" data-i="${j}" style="color:inherit;font-size:15px;padding:0" aria-label="Изменить подход">${s.w == null ? "без веса" : `<b>${fmt(s.w)}</b>&nbsp;кг`} × ${esc(s.r)}</button><button class="x" data-act="delset" data-i="${j}" aria-label="Удалить подход">×</button></span>`).join("")}</div>
         ${es ? "" : `<div class="small muted" style="margin-top:6px">Нажмите на подход, чтобы исправить его</div>`}` : ""}
       <div class="addset"><input class="f num" inputmode="decimal" aria-label="Вес, кг" data-w value="${esc(wVal === "" || wVal == null ? "" : fmt(wVal))}" placeholder="кг"><span>кг ×</span>
@@ -876,7 +938,8 @@ function viewToday(){
         <button class="btn sm" data-act="addset">${es ? "Сохранить подход" : "Записать подход"}</button>${es ? `<button class="btn sm line" data-act="setcancel">Отмена</button>` : ""}</div>
     </div>`;
   }).join("");
-  const differs = listDiffers(w, plan);
+  const pending = pendingListChoice(st.date);
+  const differs = !pending && listDiffers(w, plan);
 
   return `<h1>Тренировка</h1>${dateNav()}
   ${viewDayPlan()}
@@ -888,9 +951,10 @@ function viewToday(){
   </div>
   ${st.program.days.length ? `<label class="lbl" for="pickday">Тренировка по программе</label>
   <select class="f" id="pickday" data-act="pickday" style="margin-bottom:12px"><option value="">Без программы</option>${opts}</select>` : ""}
-  ${differs ? `<div class="card" style="background:var(--lav-soft);box-shadow:none;border:0"><b>Сегодня упражнения отличаются от программы</b>
-    <p class="small muted" style="margin:4px 0 10px">Сохранить изменения в «${esc(plan.name)}», чтобы в следующий раз было так же?</p>
-    <div class="row wrap"><button class="btn sm" data-act="savetoprog">Сохранить в программу</button><button class="btn sm line" data-act="resetlist">Вернуть как в программе</button></div></div>` : ""}
+  ${pending ? viewListChoice(pending) : ""}
+  ${differs ? `<div class="card" style="background:var(--lav-soft);box-shadow:none;border:0"><b>Сегодня тренировка отличается от базы «${esc(plan.name)}»</b>
+    <p class="small muted" style="margin:4px 0 10px">Правки запомнятся: в следующий раз спрошу, оставить базу или сделать как сегодня. Если это насовсем, сделайте их новой базой.</p>
+    <div class="row wrap"><button class="btn sm" data-act="savetoprog">Сделать новой базой</button><button class="btn sm line" data-act="resetlist">Вернуть базу</button></div></div>` : ""}
   ${cards || `<div class="card empty"><h2>${st.program.days.length ? "На этот день ничего не запланировано" : "Программы пока нет"}</h2>
     <p>${st.program.days.length ? "Выберите тренировку выше, добавьте упражнение ниже или надиктуйте подходы." : "Загрузите скриншот программы, и упражнения появятся здесь."}</p>
     ${st.program.days.length ? "" : `<button class="btn" data-act="go" data-tab="program">Добавить программу</button>`}</div>`}
@@ -938,7 +1002,7 @@ function viewProgram(){
     <div class="row wrap" style="margin-top:12px"><button class="btn sm" data-act="draft" data-mode="replace">Заменить программу</button><button class="btn sm ghost" data-act="draft" data-mode="add">Добавить к текущей</button><button class="btn sm line" data-act="draft" data-mode="cancel">Отменить</button></div></div>`;
   }
   if (!st.program.days.length && !st.draft){
-    return html + `<div class="card empty"><h2>Начните со скриншота</h2><p>Сфотографируйте или заскриньте программу от тренера, ИИ разложит её по дням и упражнениям.</p>${shotBtn}${extra}<div style="margin-top:10px"><button class="btn line sm" data-act="addday">Заполнить вручную</button></div></div>`;
+    return html + `<div class="card empty"><h2>Начните со скриншота</h2><p>Сфотографируйте или заскриньте программу, ИИ разложит её по дням и упражнениям.</p>${shotBtn}${extra}<div style="margin-top:10px"><button class="btn line sm" data-act="addday">Заполнить вручную</button></div></div>`;
   }
   html += recsHtml;
   html += st.program.days.map(d => `<div class="card" data-day="${d.id}">
@@ -987,9 +1051,19 @@ function stepsBlock(){
     <div class="bars" role="img" aria-label="Шаги по дням">${days.map((d, i) => `<div><i class="${vals[i] >= goal ? "goal" : ""}" style="height:${Math.round(vals[i] / max * 100)}%"></i><span>${fromIso(d).getDate()}</span></div>`).join("")}</div>
     <p class="small muted" style="margin:6px 0 0">Оранжевым отмечены дни, когда цель ${goal.toLocaleString("ru-RU")} шагов выполнена.</p></div>`;
 }
+function viewProgTable(){
+  const rows = st.program.days.map(d => {
+    const items = d.exercises.map(e => ({ e, pg: progression(e.name, null, { dayId: d.id, reps: e.reps, sets: e.sets }) })).filter(r => r.pg && r.pg.w != null);
+    if (!items.length) return "";
+    return `<div class="small muted" style="margin:12px 0 2px;font-weight:700">${esc(d.name)}</div>` + items.map(({ e, pg }) => `<div class="advice"><div class="row between"><b>${esc(e.name)}</b><span class="tag ${pg.action}">${pg.action === "up" ? `Пора поднять до ${fmt(pg.up)} кг` : `Держим ${fmt(pg.w)} кг`}</span></div>
+      <div class="small muted">Последний раз ${human(pg.last.date)}: ${pg.last.sets.map(t => `${fmt(t.w)}×${esc(t.r)}`).join(", ")} · на этом весе ${pg.streak} трен.</div></div>`).join("");
+  }).join("");
+  if (!rows) return "";
+  return `<div class="card"><h2>Прогрессия весов</h2><p class="small muted" style="margin:4px 0 0">Вес поднимаем, когда две тренировки подряд все подходы сделаны на верхней границе повторов. Решение на каждую тренировку принимаете вы, на экране «Тренировка».</p>${rows}</div>`;
+}
 function viewProgress(){
   const names = allExerciseNames().filter(n => history(n).length);
-  let html = `<h1>Прогресс</h1>${stepsBlock()}`;
+  let html = `<h1>Прогресс</h1><!--PROG-->${stepsBlock()}`;
   if (!names.length) return html + `<div class="card empty"><h2>Пока нечего показывать</h2><p>Запишите первую тренировку, и здесь появятся графики рабочих весов.</p><button class="btn" data-act="go" data-tab="today">К тренировке</button></div>`;
   if (!st.progEx || !names.includes(st.progEx)) st.progEx = names[0];
   const h = history(st.progEx), sg = suggest(st.progEx);
@@ -1002,8 +1076,9 @@ function viewProgress(){
     <div class="chart">${chartSVG(h.map(x => ({ d: x.date, y: topW(x.sets) ?? 0 })))}</div>
     ${sg ? `<p class="hint ${sg.action === "up" ? "up" : ""}">${esc(sg.text)}</p>` : ""}
   </div>
-  <div class="card hist"><h2 style="margin-bottom:6px">История</h2>${h.slice().reverse().slice(0, 12).map(x => `<div><span class="muted">${human(x.date)}</span><span>${x.sets.map(s => `${fmt(s.w)}×${esc(s.r)}`).join(", ")}</span></div>`).join("")}</div>`;
+  <div class="card hist"><h2 style="margin-bottom:6px">История</h2>${h.map((x, i) => ({ x, up: i > 0 && (topW(x.sets) ?? 0) > (topW(h[i - 1].sets) ?? 0) })).reverse().slice(0, 12).map(({ x, up }) => `<div><span class="muted">${human(x.date)}${up ? ' <b class="upc">↑</b>' : ""}</span><span>${x.sets.map(s => `${fmt(s.w)}×${esc(s.r)}`).join(", ")}</span></div>`).join("")}</div>`;
   const adv = st.settings.advice;
+  html = html.replace("<!--PROG-->", viewProgTable());
   html += `<div class="card"><div class="row between"><h2>Совет ИИ по весам</h2>${adv ? `<span class="small muted">${human(adv.date)}</span>` : ""}</div>
   <p class="small muted" style="margin:4px 0 12px">ИИ смотрит на всю историю и подсказывает, где пора добавить вес, а где закрепиться.</p>
   ${adv ? `${adv.summary ? `<p style="margin:0 0 10px">${esc(adv.summary)}</p>` : ""}${adv.items.map(a => `<div class="advice"><div class="row between"><b>${esc(a.exercise)}</b><span class="tag ${a.action}">${a.action === "up" ? "Повысить" : a.action === "down" ? "Снизить" : "Оставить"}${a.weight != null ? ` до ${fmt(a.weight)} кг` : ""}</span></div><div class="small muted">${esc(a.why)}</div></div>`).join("")}` : ""}
@@ -1021,7 +1096,7 @@ function viewFood(){
   <div class="card">
     <div class="row between" style="align-items:flex-end;margin-bottom:14px"><div><div class="small muted">Калории</div><div class="big">${kcal(sum)}<small>${tk ? "из " + tk : "ккал"}</small></div></div>
     <button class="btn sm line" data-act="targets">${hasT ? "Изменить цели" : "Задать цели"}</button></div>
-    ${st.editTargets || !hasT ? `<div style="margin-bottom:14px"><p class="small muted" style="margin:0 0 8px">Цели от тренера, граммы в день</p><div class="row">
+    ${st.editTargets || !hasT ? `<div style="margin-bottom:14px"><p class="small muted" style="margin:0 0 8px">Цели, граммы в день</p><div class="row">
       <div class="grow"><label class="lbl" for="tp">Белки</label><input class="f" id="tp" inputmode="decimal" value="${t.p || ""}"></div>
       <div class="grow"><label class="lbl" for="tf">Жиры</label><input class="f" id="tf" inputmode="decimal" value="${t.f || ""}"></div>
       <div class="grow"><label class="lbl" for="tc">Углеводы</label><input class="f" id="tc" inputmode="decimal" value="${t.c || ""}"></div></div>
@@ -1166,9 +1241,22 @@ document.addEventListener("click", async ev => {
   if (a === "savetoprog"){
     const plan = planForDate(st.date), wk = st.workouts[st.date]; if (!plan || !wk?.list) return;
     plan.exercises = wk.list.map(x => { const old = plan.exercises.find(e => key(e.name) === key(x.name)); return { id: old?.id || uid(), name: x.name, sets: Number(x.sets) || 0, reps: String(x.reps || ""), weight: x.weight ?? old?.weight ?? null, note: x.note || "" }; });
-    delete wk.list; render(); saveProgram(); saveWorkout(st.date); toast("Программа обновлена"); return;
+    delete wk.list; wk.listFrom = "base"; render(); saveProgram(); saveWorkout(st.date); toast("Новая база сохранена"); return;
   }
-  if (a === "resetlist"){ const wk = st.workouts[st.date]; if (wk){ delete wk.list; render(); saveWorkout(st.date); } return; }
+  if (a === "resetlist"){ const wk = ensureWorkout(st.date); delete wk.list; wk.listFrom = "base"; render(); saveWorkout(st.date); return; }
+  if (a === "listlast" || a === "listbase"){
+    const pc = pendingListChoice(st.date), wk = ensureWorkout(st.date);
+    if (a === "listlast" && pc){ wk.list = pc.list.map(e => Object.assign({}, e)); wk.listFrom = "last"; toast("Сделала как в прошлый раз"); }
+    else wk.listFrom = "base";
+    render(); saveWorkout(st.date); return;
+  }
+  if (a === "wpick"){
+    const name = b.closest("[data-ex]").dataset.ex, wk = ensureWorkout(st.date), v = b.dataset.v;
+    wk.wplan ||= {};
+    if (!v) delete wk.wplan[key(name)];
+    else { const x = todayList(st.date).find(e => key(e.name) === key(name)) || {}; const pg = progression(name, st.date, { dayId: planForDate(st.date)?.id, reps: x.reps, sets: x.sets }); if (pg?.w != null) wk.wplan[key(name)] = { act: v, w: v === "up" ? pg.up : pg.w }; }
+    render(); saveWorkout(st.date); return;
+  }
   if (a === "review"){ getReview(); return; }
   if (a === "delset"){
     const name = b.closest("[data-ex]").dataset.ex, wk = st.workouts[st.date];
@@ -1236,7 +1324,7 @@ document.addEventListener("click", async ev => {
 document.addEventListener("change", ev => {
   const el = ev.target;
   if (el.matches("[data-hnote]")){ const it = prof().health.find(x => x.id === el.closest("[data-hid]").dataset.hid); if (it){ it.note = el.value.trim(); store.put(); } return; }
-  if (el.dataset.act === "pickday"){ const wk = ensureWorkout(st.date); wk.dayId = el.value; delete wk.list; st.editEx = null; st.editSet = null; render(); saveWorkout(st.date); return; }
+  if (el.dataset.act === "pickday"){ const wk = ensureWorkout(st.date); wk.dayId = el.value; delete wk.list; delete wk.listFrom; st.editEx = null; st.editSet = null; render(); saveWorkout(st.date); return; }
   if (el.dataset.act === "progex"){ st.progEx = el.value; render(); return; }
   if (el.id === "ttime"){ st.settings.time = el.value || "19:00"; saveSettings(); return; }
   if (el.dataset.act === "restore"){
