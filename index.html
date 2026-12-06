@@ -247,7 +247,7 @@ function localSave(){
   try{ localStorage.setItem(LS_KEY, JSON.stringify(snapshot())); }
   catch(e){ logErr("Сохранение", e); toast("Не удалось сохранить: память браузера переполнена или запрещена"); }
 }
-const SEED = {"program": {"days": [{"exercises": [{"id": "e11", "name": "Приседания", "note": "Без веса или только гриф", "reps": "20", "sets": 2, "weight": null}, {"id": "e12", "name": "Ягодичный мост", "note": "Свободный вес", "reps": "20", "sets": 3, "weight": null}, {"id": "e13", "name": "Жим ногами", "note": "Узкая постановка", "reps": "30", "sets": 4, "weight": null}, {"id": "e14", "name": "Ягодичный мост в тренажёре", "note": "Широкая постановка ног", "reps": "30", "sets": 3, "weight": null}, {"id": "e15", "name": "Ласточка", "note": "Каждая нога", "reps": "20", "sets": 2, "weight": null}], "id": "d1glutes", "name": "Тренировка 1, ягодицы", "weekdays": [0]}, {"exercises": [{"id": "e21", "name": "Пуловер (канат)", "note": "Отдых 30 сек между подходами", "reps": "15", "sets": 5, "weight": null}, {"id": "e22", "name": "Подтягивание в гравитроне", "note": "", "reps": "12", "sets": 4, "weight": null}, {"id": "e23", "name": "Тяга верхнего блока", "note": "Узкий обратный хват", "reps": "15", "sets": 3, "weight": null}, {"id": "e24", "name": "Горизонтальная тяга", "note": "Узкий обратный хват", "reps": "12", "sets": 3, "weight": null}, {"id": "e25", "name": "Пек-дек задняя дельта", "note": "", "reps": "15", "sets": 4, "weight": null}], "id": "d2back", "name": "Тренировка 2, спина и задняя дельта", "weekdays": [2]}, {"exercises": [{"id": "e31", "name": "Выпады", "note": "В ходьбе, можно без веса", "reps": "200 всего", "sets": 1, "weight": null}, {"id": "e32", "name": "Разгибание голени сидя", "note": "", "reps": "25", "sets": 3, "weight": null}, {"id": "e33", "name": "Жим ногами", "note": "Узкая постановка", "reps": "50", "sets": 4, "weight": null}, {"id": "e34", "name": "Отведение в тренажёре сидя", "note": "", "reps": "30", "sets": 10, "weight": null}], "id": "d3quads", "name": "Тренировка 3, квадрицепс и ягодицы", "weekdays": [4]}]}, "settings": {"targets": {"p": 90, "f": 50, "c": 180}, "time": "19:00"}};
+const SEED = { program: { days: [] }, settings: { targets: { p: 0, f: 0, c: 0 } } };
 const conf = {
   get(){ try{ return JSON.parse(localStorage.getItem("fitlog-conf") || "{}"); }catch(e){ return {}; } },
   set(v){ try{ localStorage.setItem("fitlog-conf", JSON.stringify(v)); }catch(e){} }
@@ -264,7 +264,7 @@ function logErr(where, e){
 window.addEventListener("error", ev => logErr("Скрипт", ev.error || ev.message));
 window.addEventListener("unhandledrejection", ev => logErr("Промис", ev.reason));
 
-const APP_VERSION = "1.7";
+const APP_VERSION = "1.8";
 const saveProgram = () => store.put("program", null, st.program);
 const saveSettings = () => store.put("settings", null, st.settings);
 const saveWorkout = d => { const w = st.workouts[d]; const empty = !w || (!w.entries?.length && !w.dayId && !w.list?.length && !w.aiPlan && !w.listFrom && !Object.keys(w.wplan || {}).length); if (empty) delete st.workouts[d]; return store.put("workouts", d, empty ? null : w); };
@@ -560,6 +560,7 @@ async function parseVoice(text){
 /* ---------- health profile + AI program recommendations ---------- */
 const HEALTH_PRESETS = ["Грыжа поясничного отдела", "Протрузии поясничного отдела", "Грыжа или протрузии шейного отдела", "Колени", "Плечо", "Тазобедренный сустав", "Голеностоп", "Запястья", "Диастаз", "Давление"];
 function prof(){ const p = (st.profile ||= {}); p.health ||= []; return p; }
+const aboutText = () => prof().about || "пол, возраст и цель не указаны; программу составляет себе сам(а). Давай универсальные советы.";
 function healthText(){
   const h = prof().health;
   return h.length ? h.map(x => `- ${x.name}${x.note ? ": " + x.note : ""}`).join("\n") : "не указаны";
@@ -570,6 +571,9 @@ function viewProfile(){
   const h = prof().health;
   return `<h1>Мой профиль</h1>
   <p class="sub">ИИ учитывает это, когда советует веса, разбирает тренировки и подбирает замены упражнениям.</p>
+  <div class="card"><h2>О себе</h2>
+    <p class="small muted" style="margin:4px 0 10px">Пол, возраст, цель, сколько раз в неделю тренируетесь и чем ещё занимаетесь. ИИ подстроит советы под это.</p>
+    <textarea class="f" id="about" rows="3" placeholder="Например: женщина, 35 лет, силовые 3 раза в неделю и бег по выходным. Цель: подтянутое тело, без большой массы.">${esc(prof().about || "")}</textarea></div>
   <div class="card"><h2>Травмы и ограничения</h2>
     <p class="small muted" style="margin:4px 0 10px">Нажмите, что относится к вам, и уточните в пометке: где именно, что болит, что запретил врач.</p>
     <div class="types">${HEALTH_PRESETS.map(n => { const on = h.some(x => key(x.name) === key(n)); return `<button class="${on ? "on" : ""}" data-act="hpreset" data-n="${esc(n)}" aria-pressed="${on}">${esc(n)}</button>`; }).join("")}</div>
@@ -611,8 +615,8 @@ async function getProgramRecs(){
   }).filter(Boolean).slice(0, 40).join("\n");
   st.busy.recs = true; render();
   try{
-    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка (39 лет) тренируется 3 раза в неделю по своей программе (раньше её вёл тренер, теперь корректирует сама), ещё играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
-У неё новая программа. Для КАЖДОГО упражнения программы:
+    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. О человеке: ${aboutText()}
+Это новая программа. Для КАЖДОГО упражнения программы:
 1) порекомендуй подходы, повторы и рабочий вес в кг на первую неделю. Опирайся на историю последних недель: если было это или похожее упражнение, считай от достигнутого рабочего веса и пересчитай под новое число повторов (больше повторов — меньше вес). Если истории нет, weight = null и в why напиши, как подобрать вес самой (последние 2 повтора даются тяжело, техника не ломается). Повторы и подходы по умолчанию оставляй как у тренера.
 2) оцени риск с учётом травм и ограничений: "ok", "caution" (можно, но с оговорками, напиши какими) или "avoid" (лучше заменить). При "caution" и "avoid" предложи 1–3 замены, которые нагружают те же мышцы безопаснее. При "ok" alternatives = [].
 Не выдумывай данных, пиши коротко и по-русски, без медицинских диагнозов.
@@ -662,7 +666,7 @@ async function getReview(){
   const recent = Object.keys(st.workouts).sort().filter(d => d < st.date && d >= iso(since)).map(d => `${d}: ${(st.workouts[d].entries || []).filter(e => e.sets?.length).map(e => e.name).join(", ")}`).filter(l => !l.endsWith(": ")).join("\n");
   st.busy.review = true; render();
   try{
-    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка тренируется 3 раза в неделю по своей программе (раньше её вёл тренер, теперь корректирует сама), ещё играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
+    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. О человеке: ${aboutText()}
 Разбери сегодняшнюю тренировку (${plan ? "по плану «" + plan.name + "»" : "без плана"}): какие мышцы нагружены основные и вспомогательные, коротко оцени объём и баланс, и дай 2–4 конкретных совета, что добавить или изменить (упражнение, подходы, повторы, вес), учитывая остальную программу недели, чтобы не дублировать и не перегружать одни и те же мышцы. Пиши просто и по-русски, без медицинских советов и без приветствий.
 Верни ТОЛЬКО JSON: {"summary":"2–3 предложения","muscles":[{"name":"Ягодичные","role":"main"},{"name":"Задняя поверхность бедра","role":"secondary"}],"suggestions":["совет 1","совет 2"]}
 
@@ -699,7 +703,7 @@ async function getAdvice(){
   st.busy.advice = true; render();
   try{
     const res = await aiJSON(
-      `Ты опытный тренер по силовым. Цель клиентки: рекомпозиция тела, подтянутый вид; программу составляет себе сама. Тренировки силовые 3 раза в неделю, плюс настольный теннис.
+      `Ты опытный тренер по силовым. О человеке: ${aboutText()}
 По истории подходов (формат вес×повторы) дай рекомендацию по каждому упражнению на следующую тренировку, используя медленную двойную прогрессию: вес не поднимается каждую неделю, повышать его можно, только когда две тренировки подряд на этом весе все рабочие подходы выполнены на верхней границе повторов; шаг 2,5 кг для базовых, 1–2 кг для изолирующих и гантелей. Если прогресс стоит 3+ тренировки, предложи вариант (меньше вес на больше повторов, разгрузка). Не выдумывай данных.
 Учитывай травмы и ограничения: где нагрузка на проблемную зону, не спеши повышать вес.
 ${"Травмы и ограничения:\n" + healthText()}
@@ -867,7 +871,7 @@ async function getDayPlan(d, silent){
   }
   st.busy.dayplan = true; render();
   try{
-    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. Клиентка (39 лет) тренируется 3 раза в неделю по своей программе (раньше её вёл тренер, теперь корректирует сама), играет в настольный теннис. Цель: рекомпозиция тела, подтянутый вид.
+    const res = await aiJSON(`Ты опытный тренер по силовым тренировкам. О человеке: ${aboutText()}
 Составь рекомендации на СЕГОДНЯШНЮЮ тренировку (${d}). Для каждого упражнения: подходы, повторы и рабочий вес в кг. Вес не нужно поднимать каждую неделю. Добавляй вес (2,5 кг для базовых, 1–2 кг для гантелей и тренажёров), только если ДВЕ последние тренировки подряд на этом весе все подходы сделаны на верхней границе повторов; иначе оставь вес и добирай повторы. Если истории нет, weight = null и в note напиши, как подобрать вес. Учитывай травмы: где нагрузка на проблемную зону, не повышай вес и напиши, на что обратить внимание. Учитывай нагрузку за последнюю неделю (если накануне была тяжёлая тренировка или много кардио, можно чуть легче).
 В summary 1–3 предложения: общий настрой на тренировку и главное, на что обратить внимание. Пиши коротко и по-русски, без медицинских диагнозов.
 
@@ -1323,6 +1327,7 @@ document.addEventListener("click", async ev => {
 
 document.addEventListener("change", ev => {
   const el = ev.target;
+  if (el.id === "about"){ prof().about = el.value.trim(); store.put(); toast("Сохранено"); return; }
   if (el.matches("[data-hnote]")){ const it = prof().health.find(x => x.id === el.closest("[data-hid]").dataset.hid); if (it){ it.note = el.value.trim(); store.put(); } return; }
   if (el.dataset.act === "pickday"){ const wk = ensureWorkout(st.date); wk.dayId = el.value; delete wk.list; delete wk.listFrom; st.editEx = null; st.editSet = null; render(); saveWorkout(st.date); return; }
   if (el.dataset.act === "progex"){ st.progEx = el.value; render(); return; }
